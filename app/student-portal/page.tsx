@@ -34,6 +34,7 @@ type Announcement = {
   title: string;
   body: string;
   created_at: string;
+  audience_programme?: string | null;
 };
 
 const tabs = [
@@ -102,55 +103,78 @@ export default function StudentPortal() {
   useEffect(() => {
     let mounted = true;
 
+    const client = supabase;
+
+    if (!client) {
+      setError("Supabase configuration is missing. Please contact the academy.");
+      setSessionLoading(false);
+
+      return () => {
+        mounted = false;
+      };
+    }
+
     const loadUserData = async (currentUser: any) => {
       if (!currentUser || !mounted) return;
 
       setLoading(true);
 
       try {
-        const { data: profileData } = await supabase
+        const { data: profileData, error: profileError } = await client
           .from("student_profiles")
           .select("*")
           .eq("id", currentUser.id)
           .maybeSingle();
 
+        if (profileError) throw profileError;
+
         if (!mounted) return;
         setProfile(profileData);
 
-        const { data: enrolments } = await supabase
+        const { data: enrolments, error: enrolmentError } = await client
           .from("student_class_enrollments")
           .select("class_id")
           .eq("student_id", currentUser.id);
+
+        if (enrolmentError) throw enrolmentError;
 
         const classIds = (enrolments || []).map(
           (item: { class_id: string }) => item.class_id
         );
 
         if (classIds.length > 0) {
-          const { data: classData } = await supabase
+          const { data: classData, error: classError } = await client
             .from("student_classes")
             .select("*")
             .in("id", classIds)
             .eq("active", true);
+
+          if (classError) throw classError;
 
           if (mounted) setClasses(classData || []);
         } else {
           if (mounted) setClasses([]);
         }
 
-        const { data: attendanceData } = await supabase
-          .from("student_attendance")
-          .select("*, student_classes(title)")
-          .eq("student_id", currentUser.id)
-          .order("class_date", { ascending: false });
+        const { data: attendanceData, error: attendanceError } =
+          await client
+            .from("student_attendance")
+            .select("*, student_classes(title)")
+            .eq("student_id", currentUser.id)
+            .order("class_date", { ascending: false });
+
+        if (attendanceError) throw attendanceError;
 
         if (mounted) setAttendance(attendanceData || []);
 
-        const { data: announcementData } = await supabase
-          .from("student_announcements")
-          .select("*")
-          .eq("published", true)
-          .order("created_at", { ascending: false });
+        const { data: announcementData, error: announcementError } =
+          await client
+            .from("student_announcements")
+            .select("*")
+            .eq("published", true)
+            .order("created_at", { ascending: false });
+
+        if (announcementError) throw announcementError;
 
         if (mounted) {
           const relevantAnnouncements = (announcementData || []).filter(
@@ -164,31 +188,38 @@ export default function StudentPortal() {
         }
       } catch (err) {
         console.error("Unable to load student information:", err);
+        if (mounted) {
+          setError("Unable to load student information. Please try again.");
+        }
       } finally {
         if (mounted) setLoading(false);
       }
     };
 
     const checkSession = async () => {
-      const { data } = await supabase.auth.getSession();
+      try {
+        const { data } = await client.auth.getSession();
 
-      if (!mounted) return;
+        if (!mounted) return;
 
-      const currentUser = data.session?.user ?? null;
-      setUser(currentUser);
+        const currentUser = data.session?.user ?? null;
+        setUser(currentUser);
 
-      if (currentUser) {
-        await loadUserData(currentUser);
+        if (currentUser) {
+          await loadUserData(currentUser);
+        }
+      } catch (err) {
+        console.error("Unable to check student session:", err);
+      } finally {
+        if (mounted) setSessionLoading(false);
       }
-
-      if (mounted) setSessionLoading(false);
     };
 
     checkSession();
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = client.auth.onAuthStateChange((_event, session) => {
       const currentUser = session?.user ?? null;
       setUser(currentUser);
 
@@ -211,22 +242,49 @@ export default function StudentPortal() {
   const handleLogin = async (event: React.FormEvent) => {
     event.preventDefault();
     setError("");
-    setLoading(true);
 
-    const { error: loginError } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+    const client = supabase;
 
-    if (loginError) {
-      setError(loginError.message);
+    if (!client) {
+      setError("Supabase configuration is missing.");
+      return;
     }
 
-    setLoading(false);
+    setLoading(true);
+
+    try {
+      const { error: loginError } =
+        await client.auth.signInWithPassword({
+          email,
+          password,
+        });
+
+      if (loginError) {
+        setError(loginError.message);
+      }
+    } catch (err) {
+      console.error("Login error:", err);
+      setError("Unable to sign in. Please try again.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
+    const client = supabase;
+
+    if (!client) {
+      setError("Supabase configuration is missing.");
+      return;
+    }
+
+    const { error: logoutError } = await client.auth.signOut();
+
+    if (logoutError) {
+      setError(logoutError.message);
+      return;
+    }
+
     setUser(null);
     setProfile(null);
     setClasses([]);
@@ -416,53 +474,54 @@ export default function StudentPortal() {
 
             <div className="max-w-2xl rounded-2xl bg-white p-6 shadow-sm">
               <ProfileRow label="Full Name" value={profile?.full_name} />
-              <ProfileRow label="Email Address" value={profile?.email || user.email} />
+              <ProfileRow
+                label="Email Address"
+                value={profile?.email || user.email}
+              />
               <ProfileRow label="Phone Number" value={profile?.phone} />
               <ProfileRow label="Programme" value={profile?.programme} />
             </div>
           </section>
         )}
 
-       
-{activeTab === "My Classes" && (
-  <section>
-    <h2 className="mb-6 text-2xl font-semibold text-[#571c2b]">
-      My Classes
-    </h2>
+        {activeTab === "My Classes" && (
+          <section>
+            <h2 className="mb-6 text-2xl font-semibold text-[#571c2b]">
+              My Classes
+            </h2>
 
-    {classes.length === 0 ? (
-      <EmptyMessage message="No active class enrolments are available for your account." />
-    ) : (
-      <div className="grid gap-5 md:grid-cols-2">
-        {classes.map((danceClass) => (
-          <div
-            key={danceClass.id}
-            className="rounded-2xl border border-[#e5d7c3] bg-white p-6 shadow-sm"
-          >
-            <p className="mb-2 text-xs uppercase tracking-widest text-[#b28a45]">
-              {danceClass.programme}
-            </p>
+            {classes.length === 0 ? (
+              <EmptyMessage message="No active class enrolments are available for your account." />
+            ) : (
+              <div className="grid gap-5 md:grid-cols-2">
+                {classes.map((danceClass) => (
+                  <div
+                    key={danceClass.id}
+                    className="rounded-2xl border border-[#e5d7c3] bg-white p-6 shadow-sm"
+                  >
+                    <p className="mb-2 text-xs uppercase tracking-widest text-[#b28a45]">
+                      {danceClass.programme}
+                    </p>
 
-            <h3 className="mb-4 text-xl font-semibold text-[#571c2b]">
-              {danceClass.title}
-            </h3>
+                    <h3 className="mb-4 text-xl font-semibold text-[#571c2b]">
+                      {danceClass.title}
+                    </h3>
 
-            <p className="mb-2 text-sm text-[#62564d]">
-              <strong>Schedule:</strong>{" "}
-              {danceClass.schedule || "Schedule to be announced"}
-            </p>
+                    <p className="mb-2 text-sm text-[#62564d]">
+                      <strong>Schedule:</strong>{" "}
+                      {danceClass.schedule || "Schedule to be announced"}
+                    </p>
 
-            <p className="text-sm text-[#62564d]">
-              <strong>Instructor:</strong> Ms. Raksha and Ms. Keerthi
-            </p>
-          </div>
-        ))}
-      </div>
-    )}
-  
-  </section>
-)}
-
+                    <p className="text-sm text-[#62564d]">
+                      <strong>Instructor:</strong>{" "}
+                      {danceClass.instructor || "To be confirmed"}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
         {activeTab === "Timetable" && (
           <section>
@@ -514,10 +573,7 @@ export default function StudentPortal() {
                 title="Total Attendance Records"
                 value={attendance.length}
               />
-              <StatCard
-                title="Present"
-                value={presentCount}
-              />
+              <StatCard title="Present" value={presentCount} />
             </div>
 
             {attendance.length === 0 ? (
@@ -611,9 +667,7 @@ export default function StudentPortal() {
 
             <div className="grid gap-5 md:grid-cols-2">
               <div className="rounded-2xl bg-white p-6 shadow-sm">
-                <p className="mb-2 text-sm text-[#b28a45]">
-                  MONTHLY FEE
-                </p>
+                <p className="mb-2 text-sm text-[#b28a45]">MONTHLY FEE</p>
                 <h3 className="text-3xl font-semibold text-[#571c2b]">
                   ₹2,500
                 </h3>
@@ -623,9 +677,7 @@ export default function StudentPortal() {
               </div>
 
               <div className="rounded-2xl bg-white p-6 shadow-sm">
-                <p className="mb-2 text-sm text-[#b28a45]">
-                  ADMISSION FEE
-                </p>
+                <p className="mb-2 text-sm text-[#b28a45]">ADMISSION FEE</p>
                 <h3 className="text-3xl font-semibold text-[#571c2b]">
                   ₹1,000
                 </h3>
